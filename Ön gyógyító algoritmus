@@ -1,0 +1,590 @@
+from collections import deque
+import heapq
+import math
+import random
+
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.graphics import Color, Line, Quad
+from kivy.metrics import dp
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.button import Button
+from kivy.uix.label import Label
+from kivy.uix.widget import Widget
+
+Window.clearcolor = (0.03, 0.05, 0.09, 1)
+
+
+class Ultra3DPalyaMotor(Widget):
+
+  def __init__(self, log_callback, **kwargs):
+    super().__init__(**kwargs)
+    self.log_callback = log_callback
+    self.W = 25
+    self.H = 19
+    self.grid = []
+    self.fal_magassag = {}
+    self.megoldo_ut = []
+    self.orok = []
+    self.teleporterek = []  # Két összekapcsolt portál koordinátái
+
+    self.yaw = 0.65
+    self.pitch = 0.78
+    self.zoom = 1.0
+    self.ido = 0.0
+    self.utolso_erintes = None
+
+    self.anim_fut = False
+    self.anim_index = 0
+    self.varakozas_szamlalo = 0
+    self.jatekos_pos = (1, 1)
+    self.bontott_falak = 0
+
+    self.van_k1 = False
+    self.van_k2 = False
+    self.a1_nyitva = False
+    self.a2_nyitva = False
+
+    self.uj_hibas_palya()
+    Clock.schedule_interval(self.frissites, 1.0 / 30.0)
+    Clock.schedule_interval(self.orok_mozgatasa, 0.5)
+
+  def kamera_zoom(self, valtozas):
+    self.zoom = max(0.5, min(2.2, self.zoom + valtozas))
+
+  def uj_hibas_palya(self):
+    self.anim_fut = False
+    self.megoldo_ut = []
+    self.van_k1 = False
+    self.van_k2 = False
+    self.a1_nyitva = False
+    self.a2_nyitva = False
+    self.bontott_falak = 0
+    self.varakozas_szamlalo = 0
+    self.fal_magassag = {}
+    self.orok = []
+    self.teleporterek = []
+
+    self.grid = [["#" for _ in range(self.W)] for _ in range(self.H)]
+
+    def jarat_vagasa(x, y):
+      self.grid[y][x] = "."
+      iranyok = [(0, -2), (0, 2), (-2, 0), (2, 0)]
+      random.shuffle(iranyok)
+      for dx, dy in iranyok:
+        nx, ny = x + dx, y + dy
+        if 1 <= nx < self.W - 1 and 1 <= ny < self.H - 1:
+          if self.grid[ny][nx] == "#":
+            self.grid[y + dy // 2][x + dx // 2] = "."
+            jarat_vagasa(nx, ny)
+
+    jarat_vagasa(1, 1)
+
+    for _ in range(18):
+      rx = random.randint(2, self.W - 3)
+      ry = random.randint(2, self.H - 3)
+      if self.grid[ry][rx] == "#":
+        self.grid[ry][rx] = "."
+
+    for y in range(self.H):
+      for x in range(self.W):
+        if x == 0 or x == self.W - 1 or y == 0 or y == self.H - 1:
+          self.fal_magassag[(x, y)] = 1.35
+        elif self.grid[y][x] == "#":
+          self.fal_magassag[(x, y)] = random.uniform(0.75, 1.15)
+        elif (x, y) != (1, 1):
+          r = random.random()
+          if r < 0.10:
+            self.grid[y][x] = "X"
+          elif r < 0.17:
+            self.grid[y][x] = "#"
+            self.fal_magassag[(x, y)] = 0.85
+
+    self.grid[1][1] = "P"
+    self.jatekos_pos = (1, 1)
+
+    # CÉL BUNKER
+    cx, cy = self.W - 2, self.H - 2
+    self.grid[cy][cx] = "C"
+    self.grid[cy - 1][cx] = "A2"
+    self.grid[cy][cx - 1] = "#"
+    self.fal_magassag[(cx - 1, cy)] = 1.2
+    self.grid[cy - 1][cx - 1] = "X"
+
+    # BELSŐ SZEKTOR
+    kx2, ky2 = self.W // 2, self.H // 2
+    self.grid[ky2][kx2] = "K2"
+    self.grid[ky2 - 1][kx2] = "A1"
+    self.grid[ky2 + 1][kx2] = "#"
+    self.grid[ky2][kx2 - 1] = "#"
+    self.grid[ky2][kx2 + 1] = "X"
+    self.fal_magassag[(kx2, ky2 + 1)] = 1.1
+    self.fal_magassag[(kx2 - 1, ky2)] = 1.1
+
+    # K1 kulcs
+    if random.random() < 0.45:
+      kx1, ky1 = 3, self.H - 4
+      self.grid[ky1][kx1] = "K1"
+      self.grid[ky1 - 1][kx1] = "#"
+      self.fal_magassag[(kx1, ky1 - 1)] = 1.0
+      self.grid[ky1][kx1 + 1] = "X"
+      uzenet = "TELEPORTER PÁLYA: Őrök aktívak, K1 elzárva!"
+    else:
+      uzenet = "TELEPORTER PÁLYA: Őrök aktívak, K1 hiányzik!"
+
+    # Két távoli Kvantum-Teleporter kapu (T) elhelyezése
+    t1 = (self.W - 3, 2)
+    t2 = (2, self.H - 3)
+    self.grid[t1[1]][t1[0]] = "T"
+    self.grid[t2[1]][t2[0]] = "T"
+    self.teleporterek = [t1, t2]
+
+    szabad_helyek = [
+        (x, y)
+        for y in range(3, self.H - 3)
+        for x in range(3, self.W - 3)
+        if self.grid[y][x] == "."
+    ]
+    random.shuffle(szabad_helyek)
+    for ox, oy in szabad_helyek[:3]:
+      self.orok.append({"pos": (ox, oy), "irany": random.choice([(1, 0), (0, 1), (-1, 0), (0, -1)])})
+
+    self.log_callback(uzenet)
+
+  def orok_mozgatasa(self, dt):
+    for or_obj in self.orok:
+      ox, oy = or_obj["pos"]
+      dx, dy = or_obj["irany"]
+      nx, ny = ox + dx, oy + dy
+      if (
+          1 <= nx < self.W - 1
+          and 1 <= ny < self.H - 1
+          and self.grid[ny][nx] in [".", "*"]
+          and (nx, ny) != self.jatekos_pos
+      ):
+        or_obj["pos"] = (nx, ny)
+      else:
+        or_obj["irany"] = random.choice([(1, 0), (0, 1), (-1, 0), (0, -1)])
+
+  def pont_kereses(self, karakter):
+    for y in range(self.H):
+      for x in range(self.W):
+        if self.grid[y][x] == karakter:
+          return (x, y)
+    return None
+
+  # A* TERVEZŐ TELEPORTER UGRÁSOKKAL
+  def a_star_tervezo(self, start, cel, tiltott_ajtok, tiltott_mezok=None, enged_furast=True):
+    if tiltott_mezok is None:
+      tiltott_mezok = set()
+
+    def heurisztika(a, b):
+      # Figyelembe veszi a teleporter rövidítést is a becslésnél
+      direkt = abs(a[0] - b[0]) + abs(a[1] - b[1])
+      if len(self.teleporterek) == 2:
+        t1, t2 = self.teleporterek
+        via_t1 = abs(a[0] - t1[0]) + abs(a[1] - t1[1]) + abs(t2[0] - b[0]) + abs(t2[1] - b[1]) + 1
+        via_t2 = abs(a[0] - t2[0]) + abs(a[1] - t2[1]) + abs(t1[0] - b[0]) + abs(t1[1] - b[1]) + 1
+        return min(direkt, via_t1, via_t2)
+      return direkt
+
+    nyitott = [(0, 0, start, [start])]
+    legjobb_koltseg = {start: 0}
+
+    while nyitott:
+      _, g_koltseg, aktualis, ut = heapq.heappop(nyitott)
+      if aktualis == cel:
+        return ut
+
+      x, y = aktualis
+      szomszedok = []
+      for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
+        nx, ny = x + dx, y + dy
+        if 1 <= nx < self.W - 1 and 1 <= ny < self.H - 1:
+          szomszedok.append((nx, ny))
+
+      # Ha teleporteren állunk, a másik portál is közvetlen szomszéd!
+      if len(self.teleporterek) == 2 and aktualis in self.teleporterek:
+        masik_portal = self.teleporterek[1] if aktualis == self.teleporterek[0] else self.teleporterek[0]
+        szomszedok.append(masik_portal)
+
+      for nx, ny in szomszedok:
+        if (nx, ny) in tiltott_mezok:
+          continue
+        mezo = self.grid[ny][nx]
+        if mezo in tiltott_ajtok:
+          continue
+
+        if mezo == "#":
+          if not enged_furast:
+            continue
+          lepes_koltseg = 7
+        elif mezo == "X":
+          if not enged_furast:
+            continue
+          lepes_koltseg = 11
+        else:
+          lepes_koltseg = 1
+
+        uj_g = g_koltseg + lepes_koltseg
+        if (nx, ny) not in legjobb_koltseg or uj_g < legjobb_koltseg[(nx, ny)]:
+          legjobb_koltseg[(nx, ny)] = uj_g
+          f_koltseg = uj_g + heurisztika((nx, ny), cel)
+          heapq.heappush(nyitott, (f_koltseg, uj_g, (nx, ny), ut + [(nx, ny)]))
+    return None
+
+  def utvonal_ujraszamitas(self, aktualis_pos, veszelyes_mezok=None, enged_furast=True):
+    for y in range(self.H):
+      for x in range(self.W):
+        if self.grid[y][x] == "*":
+          self.grid[y][x] = "."
+
+    cel = self.pont_kereses("C") or (self.W - 2, self.H - 2)
+    k1 = None if self.van_k1 else self.pont_kereses("K1")
+    k2 = None if self.van_k2 else self.pont_kereses("K2")
+
+    pos = aktualis_pos
+    teljes_ut = [pos]
+
+    if k1:
+      ut1 = self.a_star_tervezo(pos, k1, ["A1", "A2"], veszelyes_mezok, enged_furast)
+      if not ut1:
+        return False
+      teljes_ut += ut1[1:]
+      pos = k1
+
+    if k2:
+      tiltott = ["A2"] if (self.van_k1 or k1) else ["A1", "A2"]
+      ut2 = self.a_star_tervezo(pos, k2, tiltott, veszelyes_mezok, enged_furast)
+      if not ut2:
+        return False
+      teljes_ut += ut2[1:]
+      pos = k2
+
+    ut3 = self.a_star_tervezo(pos, cel, [], veszelyes_mezok, enged_furast)
+    if not ut3:
+      return False
+    teljes_ut += ut3[1:]
+
+    self.megoldo_ut = teljes_ut
+    for px, py in self.megoldo_ut:
+      if self.grid[py][px] in ["#", "X"] and enged_furast:
+        self.grid[py][px] = "."
+        self.bontott_falak += 1
+      if self.grid[py][px] == ".":
+        self.grid[py][px] = "*"
+    return True
+  def ai_diagnosztika_es_javitas(self):
+    if self.anim_fut:
+      return
+    start = self.pont_kereses("P") or (1, 1)
+    a1 = self.pont_kereses("A1")
+    a2 = self.pont_kereses("A2")
+    k1 = self.pont_kereses("K1")
+    k2 = self.pont_kereses("K2")
+    javitasok = []
+
+    if a1 and not k1:
+      szabad = [
+          (x, y)
+          for y in range(1, self.H - 1)
+          for x in range(1, self.W - 1)
+          if self.grid[y][x] == "." and (x, y) != start
+      ]
+      if szabad:
+        k1 = random.choice(szabad)
+        self.grid[k1[1]][k1[0]] = "K1"
+        javitasok.append("K1 pótolva")
+
+    if a2 and not k2:
+      szabad = [
+          (x, y)
+          for y in range(1, self.H - 1)
+          for x in range(1, self.W - 1)
+          if self.grid[y][x] == "." and (x, y) not in [start, k1]
+      ]
+      if szabad:
+        k2 = random.choice(szabad)
+        self.grid[k2[1]][k2[0]] = "K2"
+        javitasok.append("K2 pótolva")
+
+    self.bontott_falak = 0
+    self.van_k1 = False
+    self.van_k2 = False
+    self.utvonal_ujraszamitas(start, set(), enged_furast=True)
+
+    # Ellenőrizzük, használ-e teleportert az útvonal
+    hasznalt_portal = any(
+        abs(self.megoldo_ut[i][0] - self.megoldo_ut[i + 1][0])
+        + abs(self.megoldo_ut[i][1] - self.megoldo_ut[i + 1][1])
+        > 1
+        for i in range(len(self.megoldo_ut) - 1)
+    )
+    if hasznalt_portal:
+      javitasok.append("Teleporter rövidítés")
+    if self.bontott_falak > 0:
+      javitasok.append(f"{self.bontott_falak} fal átfúrva")
+
+    szoveg = " + ".join(javitasok) if javitasok else "Tiszta útvonal!"
+    self.log_callback(f"A* TERV ({len(self.megoldo_ut)} lépés): {szoveg}")
+
+  def ai_vegigjatszas(self):
+    if not self.megoldo_ut:
+      self.ai_diagnosztika_es_javitas()
+    if self.anim_fut or not self.megoldo_ut:
+      return
+    self.anim_fut = True
+    self.anim_index = 1
+    self.varakozas_szamlalo = 0
+    self.jatekos_pos = self.pont_kereses("P") or (1, 1)
+    self.van_k1 = False
+    self.van_k2 = False
+    self.a1_nyitva = False
+    self.a2_nyitva = False
+    self.log_callback("A* TELEPORTERES VÉGIGJÁTSZÁS INDUL...")
+    Clock.schedule_interval(self.animacio_lepes, 0.14)
+
+  def animacio_lepes(self, dt):
+    if self.anim_index >= len(self.megoldo_ut):
+      self.anim_fut = False
+      self.log_callback("SIKER! Az AI teljesítette a 3D pályát!")
+      return False
+
+    elozo_pos = self.jatekos_pos
+    kovetkezo_pos = self.megoldo_ut[self.anim_index]
+
+    veszelyes_mezok = set()
+    for o in self.orok:
+      ox, oy = o["pos"]
+      dx, dy = o["irany"]
+      veszelyes_mezok.add((ox, oy))
+      veszelyes_mezok.add((ox + dx, oy + dy))
+
+    if kovetkezo_pos in veszelyes_mezok:
+      self.varakozas_szamlalo += 1
+      if self.varakozas_szamlalo >= 2:
+        siker = self.utvonal_ujraszamitas(
+            self.jatekos_pos, veszelyes_mezok, enged_furast=False
+        )
+        if siker and len(self.megoldo_ut) > 1:
+          self.anim_index = 1
+          self.varakozas_szamlalo = 0
+          self.log_callback("AI KERÜLŐÚT: Új folyosó tervezve!")
+          return True
+
+      if self.jatekos_pos in veszelyes_mezok and self.anim_index > 1:
+        self.anim_index -= 1
+        self.jatekos_pos = self.megoldo_ut[self.anim_index - 1]
+        self.log_callback("TAKTIKA: Visszalépés az őr elől!")
+      else:
+        self.log_callback("TAKTIKA: Őr észlelve – kerülő keresése...")
+      return True
+
+    self.varakozas_szamlalo = 0
+    px, py = kovetkezo_pos
+    self.jatekos_pos = (px, py)
+    mezo = self.grid[py][px]
+
+    if abs(px - elozo_pos[0]) + abs(py - elozo_pos[1]) > 1:
+      self.log_callback("KVANTUM UGRÁS: Teleporter kapu használva!")
+    elif mezo == "K1":
+      self.van_k1 = True
+      self.log_callback("ESEMÉNY: Lila kulcs (K1) felvéve!")
+    elif mezo == "A1" and self.van_k1:
+      self.a1_nyitva = True
+      self.log_callback("ESEMÉNY: Lila energia-ajtó (A1) kinyitva!")
+    elif mezo == "K2":
+      self.van_k2 = True
+      self.log_callback("ESEMÉNY: Narancs kulcs (K2) felvéve!")
+    elif mezo == "A2" and self.van_k2:
+      self.a2_nyitva = True
+      self.log_callback("ESEMÉNY: Narancs főkapu (A2) kinyitva!")
+
+    self.anim_index += 1
+    return True
+
+  def vetites_3d(self, x, y, z):
+    cx = x - self.W / 2.0
+    cz = z - self.H / 2.0
+    cy = y
+
+    cos_y, sin_y = math.cos(self.yaw), math.sin(self.yaw)
+    rx = cx * cos_y - cz * sin_y
+    rz = cx * sin_y + cz * cos_y
+
+    cos_p, sin_p = math.cos(self.pitch), math.sin(self.pitch)
+    ry = cy * cos_p - rz * sin_p
+    rz2 = cy * sin_p + rz * cos_p
+
+    kamera_tav = 31.0
+    melyseg = max(2.0, kamera_tav + rz2)
+    skala = (min(self.width, self.height) * 0.98 * self.zoom) / melyseg
+
+    sx = self.center_x + rx * skala
+    sy = self.center_y + ry * skala - dp(15)
+    return sx, sy, melyseg
+
+  def rajzol_3d_hasab(self, gx, gz, magassag, szin_teto, szin_oldal, meret=0.44):
+    x0, x1 = gx + 0.5 - meret, gx + 0.5 + meret
+    z0, z1 = gz + 0.5 - meret, gz + 0.5 + meret
+    y0, y1 = 0.0, magassag
+
+    p000 = self.vetites_3d(x0, y0, z0)
+    p100 = self.vetites_3d(x1, y0, z0)
+    p101 = self.vetites_3d(x1, y0, z1)
+    p001 = self.vetites_3d(x0, y0, z1)
+
+    p010 = self.vetites_3d(x0, y1, z0)
+    p110 = self.vetites_3d(x1, y1, z0)
+    p111 = self.vetites_3d(x1, y1, z1)
+    p011 = self.vetites_3d(x0, y1, z1)
+
+    oldalak = [
+        (p000, p100, p110, p010, (p000[2] + p100[2]) / 2),
+        (p100, p101, p111, p110, (p100[2] + p101[2]) / 2),
+        (p101, p001, p011, p111, (p101[2] + p001[2]) / 2),
+        (p001, p000, p010, p011, (p001[2] + p000[2]) / 2),
+    ]
+    oldalak.sort(key=lambda o: o[4], reverse=True)
+
+    for a, b, c, d, _ in oldalak:
+      Color(*szin_oldal)
+      Quad(points=[a[0], a[1], b[0], b[1], c[0], c[1], d[0], d[1]])
+
+    Color(*szin_teto)
+    Quad(points=[p010[0], p010[1], p110[0], p110[1], p111[0], p111[1], p011[0], p011[1]])
+    Color(1, 1, 1, 0.22)
+    Line(points=[p010[0], p010[1], p110[0], p110[1], p111[0], p111[1], p011[0], p011[1]], close=True, width=dp(0.8))
+
+  def frissites(self, dt):
+    self.ido += dt
+    self.canvas.clear()
+    or_poziciok = {o["pos"] for o in self.orok}
+
+    with self.canvas:
+      for y in range(self.H):
+        for x in range(self.W):
+          p1 = self.vetites_3d(x, 0, y)
+          p2 = self.vetites_3d(x + 1, 0, y)
+          p3 = self.vetites_3d(x + 1, 0, y + 1)
+          p4 = self.vetites_3d(x, 0, y + 1)
+
+          if self.grid[y][x] == "*":
+            Color(0.1, 0.55, 0.35, 0.65)
+          else:
+            Color(0.07, 0.11, 0.20, 0.85)
+          Quad(points=[p1[0], p1[1], p2[0], p2[1], p3[0], p3[1], p4[0], p4[1]])
+
+      objektumok = []
+      for y in range(self.H):
+        for x in range(self.W):
+          if self.grid[y][x] != "." or (x, y) in or_poziciok or (x, y) == self.jatekos_pos:
+            _, _, melyseg = self.vetites_3d(x + 0.5, 0.5, y + 0.5)
+            objektumok.append((melyseg, x, y, self.grid[y][x]))
+
+      objektumok.sort(key=lambda item: item[0], reverse=True)
+
+      for _, x, y, tipus in objektumok:
+        if tipus == "#":
+          mag = self.fal_magassag.get((x, y), 0.95)
+          self.rajzol_3d_hasab(x, y, mag, (0.24, 0.45, 0.78, 1), (0.12, 0.24, 0.45, 1))
+        elif tipus == "X":
+          pulzus = 0.42 + 0.15 * math.sin(self.ido * 6)
+          self.rajzol_3d_hasab(x, y, pulzus, (1.0, 0.2, 0.35, 1), (0.6, 0.05, 0.15, 1), meret=0.32)
+        elif tipus == "C":
+          self.rajzol_3d_hasab(x, y, 0.25, (0.18, 0.85, 0.45, 1), (0.08, 0.45, 0.22, 1), meret=0.42)
+        elif tipus == "T":
+          # Pulzáló Kvantum-Teleporter kapu
+          portal_mag = 0.32 + 0.18 * math.sin(self.ido * 7)
+          self.rajzol_3d_hasab(x, y, portal_mag, (0.4, 1.0, 0.95, 0.95), (0.1, 0.7, 0.85, 0.95), meret=0.40)
+        elif tipus == "A1" and not self.a1_nyitva:
+          self.rajzol_3d_hasab(x, y, 1.15, (0.75, 0.25, 0.95, 0.9), (0.42, 0.10, 0.58, 0.9), meret=0.38)
+        elif tipus == "A2" and not self.a2_nyitva:
+          self.rajzol_3d_hasab(x, y, 1.25, (1.0, 0.5, 0.1, 0.92), (0.65, 0.25, 0.02, 0.92), meret=0.40)
+        elif tipus == "K1" and not self.van_k1:
+          lebeges = 0.45 + 0.15 * math.sin(self.ido * 4)
+          self.rajzol_3d_hasab(x, y, lebeges, (0.85, 0.35, 1.0, 1), (0.55, 0.15, 0.75, 1), meret=0.25)
+        elif tipus == "K2" and not self.van_k2:
+          lebeges = 0.45 + 0.15 * math.sin(self.ido * 5 + 1.5)
+          self.rajzol_3d_hasab(x, y, lebeges, (1.0, 0.65, 0.1, 1), (0.75, 0.35, 0.0, 1), meret=0.25)
+
+        if (x, y) in or_poziciok:
+          self.rajzol_3d_hasab(x, y, 0.88, (1.0, 0.1, 0.1, 1), (0.5, 0.0, 0.0, 1), meret=0.31)
+
+        if (x, y) == self.jatekos_pos:
+          ugras = 0.68 + abs(math.sin(self.ido * 5)) * 0.15
+          self.rajzol_3d_hasab(x, y, ugras, (0.0, 0.9, 1.0, 1), (0.0, 0.5, 0.75, 1), meret=0.3)
+
+  def on_touch_down(self, touch):
+    if self.collide_point(*touch.pos):
+      self.utolso_erintes = touch.pos
+      return True
+    return super().on_touch_down(touch)
+
+  def on_touch_move(self, touch):
+    if self.utolso_erintes:
+      dx = touch.x - self.utolso_erintes[0]
+      dy = touch.y - self.utolso_erintes[1]
+      self.yaw += dx * 0.008
+      self.pitch = max(0.25, min(1.35, self.pitch - dy * 0.008))
+      self.utolso_erintes = touch.pos
+      return True
+    return super().on_touch_move(touch)
+
+  def on_touch_up(self, touch):
+    self.utolso_erintes = None
+    return super().on_touch_up(touch)
+
+
+class Ultra3DApp(App):
+
+  def build(self):
+    fo = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
+
+    self.hud = Label(
+        text="[b]ÖNGYÓGYÍTÓ 3D A* AI MOTOR PRO[/b]\nInicializálás...",
+        markup=True,
+        halign="center",
+        font_size=dp(13),
+        size_hint_y=None,
+        height=dp(65),
+    )
+    self.hud.bind(width=lambda *x: setattr(self.hud, "text_size", (self.hud.width, None)))
+    fo.add_widget(self.hud)
+
+    self.motor_3d = Ultra3DPalyaMotor(log_callback=self.uj_uzenet)
+    fo.add_widget(self.motor_3d)
+
+    gombok = BoxLayout(size_hint_y=None, height=dp(52), spacing=dp(6))
+
+    b1 = Button(text="ÚJ PÁLYA", background_normal="", background_color=(0.55, 0.18, 0.25, 1), font_size=dp(12))
+    b1.bind(on_press=lambda *x: self.motor_3d.uj_hibas_palya())
+
+    b2 = Button(text="A* JAVÍTÁS", background_normal="", background_color=(0.12, 0.55, 0.35, 1), font_size=dp(12))
+    b2.bind(on_press=lambda *x: self.motor_3d.ai_diagnosztika_es_javitas())
+
+    b3 = Button(text="AI INDÍTÁS", background_normal="", background_color=(0.18, 0.42, 0.78, 1), font_size=dp(12))
+    b3.bind(on_press=lambda *x: self.motor_3d.ai_vegigjatszas())
+
+    b_plus = Button(text="+", size_hint_x=0.45, background_normal="", background_color=(0.25, 0.3, 0.45, 1), font_size=dp(16))
+    b_plus.bind(on_press=lambda *x: self.motor_3d.kamera_zoom(0.18))
+
+    b_minus = Button(text="-", size_hint_x=0.45, background_normal="", background_color=(0.25, 0.3, 0.45, 1), font_size=dp(16))
+    b_minus.bind(on_press=lambda *x: self.motor_3d.kamera_zoom(-0.18))
+
+    gombok.add_widget(b1)
+    gombok.add_widget(b2)
+    gombok.add_widget(b3)
+    gombok.add_widget(b_plus)
+    gombok.add_widget(b_minus)
+    fo.add_widget(gombok)
+
+    return fo
+
+  def uj_uzenet(self, szoveg):
+    self.hud.text = f"[b]ÖNGYÓGYÍTÓ 3D A* AI MOTOR PRO[/b]\n{szoveg}"
+
+
+if __name__ == "__main__":
+  Ultra3DApp().run()
